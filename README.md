@@ -1,5 +1,7 @@
 # CFShare
 
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/qbmiller/wikiShare)
+
 CFShare 是一个基于 Cloudflare Workers、Vue 3、D1 和 R2 的私有文档分享与在线阅读系统。它适合用来替代网盘公开链接，把文件上传、权限校验、在线阅读、过期控制和审计日志都收敛到自己的 Cloudflare 账号内。
 
 项目不需要自建服务器，前端静态资源、API、鉴权、文件读取、定时清理都运行在 Cloudflare 上。
@@ -96,7 +98,23 @@ pnpm run dev
 
 ## Cloudflare 部署
 
-### 1. 准备资源
+### 一键部署
+
+点击下面的按钮，将项目部署到你自己的 Cloudflare 账号：
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/qbmiller/wikiShare)
+
+Cloudflare 会克隆项目，并根据 `wrangler.toml` 自动创建和绑定 D1 数据库、R2 bucket。部署过程中需要填写 `SESSION_SECRET`，建议使用足够长的随机字符串，例如通过以下命令生成：
+
+```bash
+openssl rand -hex 32
+```
+
+部署命令会自动构建前端、应用远程 D1 迁移并发布 Worker。完成后访问 Cloudflare 提供的 Worker 地址，在登录页点击“首次部署，初始化管理员”创建第一个管理员账号。
+
+### 手工部署
+
+#### 1. 准备资源
 
 在 Cloudflare 创建：
 
@@ -113,7 +131,7 @@ pnpm run cf:prepare
 
 该命令会通过 Wrangler 创建或复用 D1/R2，并生成 `wrangler.local.toml`。这个文件包含真实 D1 database id，不建议提交到 Git。
 
-### 2. 配置变量
+#### 2. 配置变量
 
 可按需调整 `wrangler.local.toml`：
 
@@ -123,22 +141,22 @@ TRASH_RETENTION_DAYS = "30"
 TRASH_MAX_BYTES = "21474836480"
 ```
 
-### 3. 配置 Secret
+#### 3. 配置 Secret
 
 ```bash
 npx wrangler secret put SESSION_SECRET --config wrangler.local.toml
 ```
 
-### 4. 应用远程迁移
+#### 4. 应用远程迁移
 
 ```bash
 pnpm run db:migrate:remote
 ```
 
-### 5. 构建并部署
+#### 5. 构建并部署
 
 ```bash
-pnpm run deploy
+pnpm run deploy:local
 ```
 
 ## 常用命令
@@ -149,7 +167,8 @@ pnpm run dev:worker
 pnpm run typecheck
 pnpm run test
 pnpm run build
-pnpm run deploy
+pnpm run deploy          # Cloudflare 一键部署流程
+pnpm run deploy:local    # 使用 wrangler.local.toml 手工部署
 ```
 
 ## 安全说明

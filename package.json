@@ -11,9 +11,18 @@
     "test": "tsc -p tsconfig.test.json && node .tmp-tests/scripts/test.mjs",
     "typecheck": "vue-tsc --noEmit && tsc -p tsconfig.worker.json --noEmit",
     "cf:prepare": "node scripts/prepare-cloudflare.mjs",
-    "deploy": "npm run build && wrangler deploy --config wrangler.local.toml",
+    "deploy": "npm run build && npm run db:migrate:cloudflare && wrangler deploy",
+    "deploy:local": "npm run build && npm run db:migrate:remote && wrangler deploy --config wrangler.local.toml",
     "db:migrate:local": "wrangler d1 migrations apply cfshare-db --local",
+    "db:migrate:cloudflare": "wrangler d1 migrations apply DB --remote",
     "db:migrate:remote": "wrangler d1 migrations apply cfshare-db --remote --config wrangler.local.toml"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SESSION_SECRET": {
+        "description": "用于签名登录会话。请填写足够长的随机字符串，可使用 `openssl rand -hex 32` 生成。"
+      }
+    }
   },
   "dependencies": {
     "@vue-office/docx": "^1.6.3",
