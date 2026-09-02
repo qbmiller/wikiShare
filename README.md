@@ -28,6 +28,9 @@ CFShare 是一个基于 Cloudflare Workers、Vue 3、D1 和 R2 的私有文档�
 - 默认单文件上传限制为 100MB，可通过 `MAX_UPLOAD_BYTES` 调整。
 
 ![CFShare 预览](docs/images/preview.png)
+
+## 友情链接
+- [BizBot AI 全自动营销推广机器人](https://bizbot.zvo.cn/index.html)，以人类视觉感知物理世界，以一个业务的角度，去全网寻找相关客户，整理对方信息，将聊天工具进行虚拟化AI视觉大脑接管，自动跟对方进行沟通，发现真实高意向后推送给管理者跟进。
 ## 技术栈
 
 - Vue 3
