@@ -9,6 +9,7 @@ import PdfReader from '@/components/readers/PdfReader.vue'
 import PresentationReader from '@/components/readers/PresentationReader.vue'
 import SpreadsheetReader from '@/components/readers/SpreadsheetReader.vue'
 import UnsupportedReader from '@/components/readers/UnsupportedReader.vue'
+import VideoReader from '@/components/readers/VideoReader.vue'
 import type { SharedFile } from '@/types'
 
 const route = useRoute()
@@ -35,6 +36,9 @@ const readerComponent = computed(() => {
   }
   if (file.value.mime_type.startsWith('image/')) {
     return ImageReader
+  }
+  if (file.value.mime_type === 'video/mp4') {
+    return VideoReader
   }
   if (isPresentationFile(file.value)) {
     return PresentationReader

@@ -2,7 +2,16 @@ import assert from 'node:assert/strict'
 import { dateInputToEpoch, epochToDateInput } from '../src/date.js'
 import { hashPassword, verifyPassword } from '../src/worker/crypto.js'
 import { filterVisibleFolders, getEffectiveFolderExpiration, isFileReadable, isFolderAvailable } from '../src/worker/db.js'
-import { buildShareUrlId, getMaxUploadBytes, parseShareDuration, restoreFolderTree, trashFolderTree } from '../src/worker/index.js'
+import {
+  buildShareUrlId,
+  getMaxUploadBytes,
+  getUploadLimitForFile,
+  isMp4,
+  parseShareDuration,
+  restoreFolderTree,
+  trashFolderTree,
+  videoPartCount,
+} from '../src/worker/index.js'
 import { parseRange } from '../src/worker/range.js'
 import type { Env, FileRecord, FolderRecord } from '../src/worker/types.js'
 
@@ -23,6 +32,13 @@ assert.equal(epochToDateInput(null), '')
 assert.equal(getMaxUploadBytes({}), 100 * 1024 * 1024)
 assert.equal(getMaxUploadBytes({ MAX_UPLOAD_BYTES: '1024' }), 1024)
 assert.equal(getMaxUploadBytes({ MAX_UPLOAD_BYTES: '-1' }), 100 * 1024 * 1024)
+assert.equal(getUploadLimitForFile('clip.mp4', { MAX_UPLOAD_BYTES: '104857600' }), 500 * 1024 * 1024)
+assert.equal(getUploadLimitForFile('REPORT.PDF', { MAX_UPLOAD_BYTES: '104857600' }), 100 * 1024 * 1024)
+assert.equal(videoPartCount(500 * 1024 * 1024, 10 * 1024 * 1024), 50)
+assert.equal(videoPartCount(10 * 1024 * 1024 + 1, 10 * 1024 * 1024), 2)
+assert.equal(isMp4(mp4Header('isom'), 'video/mp4'), true)
+assert.equal(isMp4(mp4Header('mp42'), 'application/octet-stream'), true)
+assert.equal(isMp4(new TextEncoder().encode('not-an-mp4').buffer, 'video/mp4'), false)
 assert.equal(parseShareDuration(1, 'days'), 86_400)
 assert.equal(parseShareDuration(2, 'hours'), 7_200)
 assert.equal(parseShareDuration(0, 'days'), null)
@@ -164,4 +180,12 @@ function statement(query: string, folders: Map<string, FolderRecord>, runs: Arra
 
 function normalizeSql(query: string): string {
   return query.replace(/\s+/g, ' ').trim()
+}
+
+function mp4Header(brand: string): ArrayBuffer {
+  const bytes = new Uint8Array(24)
+  bytes.set([0, 0, 0, 24], 0)
+  bytes.set(new TextEncoder().encode('ftyp'), 4)
+  bytes.set(new TextEncoder().encode(brand), 8)
+  return bytes.buffer
 }

@@ -93,7 +93,28 @@ export interface R2Bucket {
       customMetadata?: Record<string, string>
     },
   ): Promise<R2Object>
+  createMultipartUpload(
+    key: string,
+    options?: {
+      httpMetadata?: { contentType?: string }
+      customMetadata?: Record<string, string>
+    },
+  ): Promise<R2MultipartUpload>
+  resumeMultipartUpload(key: string, uploadId: string): R2MultipartUpload
   delete(key: string | string[]): Promise<void>
+}
+
+export interface R2MultipartUpload {
+  readonly key: string
+  readonly uploadId: string
+  uploadPart(partNumber: number, value: ReadableStream | ArrayBuffer | ArrayBufferView | string | Blob): Promise<R2UploadedPart>
+  abort(): Promise<void>
+  complete(parts: R2UploadedPart[]): Promise<R2Object>
+}
+
+export interface R2UploadedPart {
+  partNumber: number
+  etag: string
 }
 
 export interface R2Object {

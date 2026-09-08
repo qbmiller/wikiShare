@@ -22,7 +22,7 @@ const selectedFolderExpiresAt = ref('')
 const uploadFiles = ref<File[]>([])
 const fileUploadInput = ref<HTMLInputElement | null>(null)
 const folderUploadInput = ref<HTMLInputElement | null>(null)
-const uploadProgress = ref<{ uploaded: number; total: number } | null>(null)
+const uploadProgress = ref<{ uploaded: number; total: number; currentBytes?: number; currentTotal?: number } | null>(null)
 const isUploadDragging = ref(false)
 const newMarkdownName = ref('')
 const shareDuration = ref(1)
@@ -36,6 +36,7 @@ const draggedFolderId = ref<string | null>(null)
 const dropTarget = ref<{ folderId: string; position: DropPosition } | null>(null)
 const dragOverRoot = ref(false)
 const maxUploadBytes = 100 * 1024 * 1024
+const maxVideoUploadBytes = 500 * 1024 * 1024
 const acceptedFileTypes = [
   'application/pdf',
   'text/markdown',
@@ -49,6 +50,7 @@ const acceptedFileTypes = [
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.ms-excel',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'video/mp4',
   '.pdf',
   '.md',
   '.markdown',
@@ -62,6 +64,7 @@ const acceptedFileTypes = [
   '.docx',
   '.xls',
   '.xlsx',
+  '.mp4',
 ].join(',')
 
 type FolderTreeNode = FolderItem & {
@@ -98,9 +101,20 @@ const folderTree = computed(() => {
 })
 
 const folderById = computed(() => new Map(folders.value.map((folder) => [folder.id, folder])))
+const uploadProgressLabel = computed(() => {
+  if (!uploadProgress.value) {
+    return '上传文档'
+  }
+  if (uploadProgress.value.currentTotal) {
+    const percent = Math.round(((uploadProgress.value.currentBytes ?? 0) / uploadProgress.value.currentTotal) * 100)
+    return `上传中 ${uploadProgress.value.uploaded}/${uploadProgress.value.total} · ${percent}%`
+  }
+  return `上传中 ${uploadProgress.value.uploaded}/${uploadProgress.value.total}`
+})
+
 const uploadSelectionText = computed(() => {
   if (uploadFiles.value.length === 0) {
-    return `支持 PDF、Markdown、图片、PPT，单个最大 ${formatSize(maxUploadBytes)}`
+    return `支持 PDF、Markdown、图片、PPT、MP4，普通文件最大 ${formatSize(maxUploadBytes)}，视频最大 ${formatSize(maxVideoUploadBytes)}`
   }
 
   const totalSize = uploadFiles.value.reduce((total, file) => total + file.size, 0)
@@ -237,9 +251,9 @@ async function upload() {
     return
   }
 
-  const oversizedFile = uploadFiles.value.find((file) => file.size > maxUploadBytes)
+  const oversizedFile = uploadFiles.value.find((file) => file.size > uploadLimitFor(file))
   if (oversizedFile) {
-    error.value = `${uploadFileDisplayName(oversizedFile)} 超过 ${formatSize(maxUploadBytes)}，请移除后再上传。`
+    error.value = `${uploadFileDisplayName(oversizedFile)} 超过 ${formatSize(uploadLimitFor(oversizedFile))}，请移除后再上传。`
     return
   }
 
@@ -248,16 +262,22 @@ async function upload() {
   uploadProgress.value = { uploaded: 0, total: uploadFiles.value.length }
   try {
     for (const file of uploadFiles.value) {
-      const form = new FormData()
-      form.set('folderId', selectedFolderId.value)
-      form.set('file', file)
-      await api('/api/files/upload', {
-        method: 'POST',
-        body: form,
-        headers: {},
-      })
+      if (isVideoFile(file)) {
+        await uploadVideo(file)
+      } else {
+        const form = new FormData()
+        form.set('folderId', selectedFolderId.value)
+        form.set('file', file)
+        await api('/api/files/upload', {
+          method: 'POST',
+          body: form,
+          headers: {},
+        })
+      }
       if (uploadProgress.value) {
         uploadProgress.value.uploaded += 1
+        uploadProgress.value.currentBytes = undefined
+        uploadProgress.value.currentTotal = undefined
       }
     }
 
@@ -394,9 +414,9 @@ function setUploadFiles(files: File[]) {
     folderUploadInput.value.value = ''
   }
 
-  const oversizedFile = uploadFiles.value.find((file) => file.size > maxUploadBytes)
+  const oversizedFile = uploadFiles.value.find((file) => file.size > uploadLimitFor(file))
   if (oversizedFile) {
-    error.value = `${uploadFileDisplayName(oversizedFile)} 超过 ${formatSize(maxUploadBytes)}。`
+    error.value = `${uploadFileDisplayName(oversizedFile)} 超过 ${formatSize(uploadLimitFor(oversizedFile))}。`
   } else {
     error.value = ''
   }
@@ -409,6 +429,59 @@ function clearUploadSelection() {
   }
   if (folderUploadInput.value) {
     folderUploadInput.value.value = ''
+  }
+}
+
+function isVideoFile(file: File): boolean {
+  return file.name.toLowerCase().endsWith('.mp4') && (file.type === '' || file.type === 'video/mp4' || file.type === 'application/octet-stream')
+}
+
+function uploadLimitFor(file: File): number {
+  return isVideoFile(file) ? maxVideoUploadBytes : maxUploadBytes
+}
+
+async function uploadVideo(file: File): Promise<void> {
+  const header = new Uint8Array(await file.slice(0, 64).arrayBuffer())
+  const started = await api<{ fileId: string; key: string; uploadId: string; partSize: number; partCount: number }>('/api/files/video/multipart', {
+    method: 'POST',
+    body: JSON.stringify({
+      folderId: selectedFolderId.value,
+      name: uploadFileDisplayName(file),
+      size: file.size,
+      mimeType: file.type,
+      header: Array.from(header),
+    }),
+  })
+  const parts: Array<{ partNumber: number; etag: string }> = []
+  try {
+    for (let index = 0; index < started.partCount; index += 1) {
+      const partNumber = index + 1
+      const chunk = file.slice(index * started.partSize, Math.min(file.size, (index + 1) * started.partSize))
+      const part = await api<{ partNumber: number; etag: string }>(`/api/files/video/multipart/${started.uploadId}/parts/${partNumber}?key=${encodeURIComponent(started.key)}`, {
+        method: 'PUT',
+        body: chunk,
+        headers: { 'Content-Type': 'application/octet-stream' },
+      })
+      parts.push(part)
+      if (uploadProgress.value) {
+        uploadProgress.value.currentBytes = Math.min(file.size, (index + 1) * started.partSize)
+        uploadProgress.value.currentTotal = file.size
+      }
+    }
+    await api(`/api/files/video/multipart/${started.uploadId}/complete`, {
+      method: 'POST',
+      body: JSON.stringify({
+        key: started.key,
+        fileId: started.fileId,
+        folderId: selectedFolderId.value,
+        name: uploadFileDisplayName(file),
+        size: file.size,
+        parts,
+      }),
+    })
+  } catch (err) {
+    await api(`/api/files/video/multipart/${started.uploadId}?key=${encodeURIComponent(started.key)}`, { method: 'DELETE' }).catch(() => undefined)
+    throw err
   }
 }
 
@@ -448,6 +521,9 @@ function formatFileKind(file: SharedFile): string {
   }
   if (file.mime_type.startsWith('image/')) {
     return '图片'
+  }
+  if (file.mime_type === 'video/mp4') {
+    return 'MP4 视频'
   }
   if (isPresentationFile(file)) {
     return 'PPT'
@@ -800,7 +876,7 @@ async function dropOnRoot() {
           </div>
           <button class="primary-button" type="submit" :disabled="!selectedFolderId || uploadFiles.length === 0 || loading">
             <Upload :size="16" />
-            {{ uploadProgress ? `上传中 ${uploadProgress.uploaded}/${uploadProgress.total}` : '上传文档' }}
+            {{ uploadProgress ? uploadProgressLabel : '上传文档' }}
           </button>
           <strong v-if="uploadProgress" class="upload-warning">上传中，请不要离开页面</strong>
           <span class="upload-hint">{{ uploadSelectionText }}</span>

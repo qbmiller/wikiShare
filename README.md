@@ -14,10 +14,11 @@ CFShare 是一个基于 Cloudflare Workers、Vue 3、D1 和 R2 的私有文档�
 - 最多 3 级文件夹。
 - 文件夹和文件有效期。
 - 文件上传到私有 R2，不暴露公开 R2 URL。
-- 支持 PDF、Markdown、图片、PPT/PPTX 文件上传。
+- 支持 PDF、Markdown、图片、PPT/PPTX 和 MP4 视频上传。
 - PDF.js 在线阅读，后端支持 HTTP Range。
 - Markdown 在线阅读，右侧显示文章结构目录。
 - 图片在线预览。
+- MP4 视频在线播放，支持 HTTP Range 拖动播放。
 - PPT/PPTX 文件识别和占位预览。
 - 支持文件和文件夹生成公开分享链接，必须设置天/小时有效期，默认 1 天。
 - 文件夹分享支持两级路径：`/share/<uuid>/文件名`，左侧文件列表点击后右侧切换阅读内容。
@@ -25,7 +26,7 @@ CFShare 是一个基于 Cloudflare Workers、Vue 3、D1 和 R2 的私有文档�
 - 文件夹和文件回收站。
 - Cron 定时处理过期内容和回收站清理。
 - 审计日志。
-- 默认单文件上传限制为 100MB，可通过 `MAX_UPLOAD_BYTES` 调整。
+- 普通文件默认单文件上传限制为 100MB，可通过 `MAX_UPLOAD_BYTES` 调整；MP4 视频最大 500MiB。
 
 ![CFShare 预览](docs/images/preview.png)
 

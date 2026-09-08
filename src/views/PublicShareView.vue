@@ -9,6 +9,7 @@ import PdfReader from '@/components/readers/PdfReader.vue'
 import PresentationReader from '@/components/readers/PresentationReader.vue'
 import SpreadsheetReader from '@/components/readers/SpreadsheetReader.vue'
 import UnsupportedReader from '@/components/readers/UnsupportedReader.vue'
+import VideoReader from '@/components/readers/VideoReader.vue'
 import { formatDate } from '@/date'
 import type { PublicShareFile, PublicShareFolder, PublicShareMetadata, SharedFile } from '@/types'
 
@@ -47,6 +48,9 @@ const readerComponent = computed(() => {
   }
   if (selectedFile.value.mime_type.startsWith('image/')) {
     return ImageReader
+  }
+  if (selectedFile.value.mime_type === 'video/mp4') {
+    return VideoReader
   }
   if (isPresentationFile(selectedFile.value)) {
     return PresentationReader

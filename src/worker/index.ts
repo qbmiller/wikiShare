@@ -3,7 +3,7 @@ import { hashPassword, newId, nowSeconds, randomToken, sha256Hex, verifyPassword
 import { audit, countUsers, filterVisibleFolders, getEffectiveFolderExpiration, getFile, getFolder, getSessionUser, getUserByUsername, isFileReadable, isFolderAvailable } from './db.js'
 import { clearSessionCookie, getCookie, jsonError, sessionCookie } from './http.js'
 import { parseRange } from './range.js'
-import type { Env, FileRecord, FolderRecord, R2ObjectBody, ScheduledController, SessionUser, ShareRecord, UserRecord } from './types.js'
+import type { Env, FileRecord, FolderRecord, R2ObjectBody, R2UploadedPart, ScheduledController, SessionUser, ShareRecord, UserRecord } from './types.js'
 
 type Variables = {
   user: SessionUser
@@ -12,6 +12,8 @@ type Variables = {
 const app = new Hono<{ Bindings: Env; Variables: Variables }>()
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7
 const DEFAULT_MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+const MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024
+const VIDEO_PART_BYTES = 10 * 1024 * 1024
 
 interface SupportedFileType {
   kind: string
@@ -102,6 +104,14 @@ const SUPPORTED_FILE_TYPES: SupportedFileType[] = [
     contentType: 'application/vnd.ms-excel',
     r2Extension: 'xls',
     validate: isOleCompoundFile,
+  },
+  {
+    kind: 'video',
+    extensions: ['.mp4'],
+    mimeTypes: ['video/mp4', 'application/octet-stream'],
+    contentType: 'video/mp4',
+    r2Extension: 'mp4',
+    validate: isMp4,
   },
   {
     kind: 'spreadsheet',
@@ -456,7 +466,7 @@ app.post('/api/files/upload', async (c) => {
   const bytes = await file.arrayBuffer()
   const fileType = detectSupportedFileType(file.name, file.type, bytes)
   if (!fileType) {
-    return jsonError(c, 400, 'unsupported_file_type', '只允许上传 PDF、Markdown、图片或 PPT 文件。')
+    return jsonError(c, 400, 'unsupported_file_type', '只允许上传 PDF、Markdown、图片、PPT 或 MP4 视频。')
   }
 
   const id = newId()
@@ -481,6 +491,111 @@ app.post('/api/files/upload', async (c) => {
     .run()
   await audit(c.env, { userId: c.get('user').id, action: 'file_uploaded', targetType: 'file', targetId: id, detail: { size: bytes.byteLength } })
   return c.json({ id, name: file.name, size: bytes.byteLength }, 201)
+})
+
+app.post('/api/files/video/multipart', async (c) => {
+  const body = await c.req.json<{ folderId?: string; name?: string; size?: number; mimeType?: string; header?: number[] }>()
+  const folderId = body.folderId ?? ''
+  const name = body.name?.trim() ?? ''
+  const size = Number(body.size)
+  const mimeType = body.mimeType ?? ''
+  const header = new Uint8Array(Array.isArray(body.header) ? body.header.slice(0, 64) : []).buffer
+  if (!folderId || !name || !Number.isInteger(size) || size <= 0) {
+    return jsonError(c, 400, 'invalid_upload', '请选择目标文件夹和视频文件。')
+  }
+  if (!name.toLowerCase().endsWith('.mp4') || !isMp4(header, mimeType)) {
+    return jsonError(c, 400, 'unsupported_file_type', '只允许上传 MP4 视频，推荐使用 H.264/AAC 编码。')
+  }
+  if (size > MAX_VIDEO_UPLOAD_BYTES) {
+    return jsonError(c, 413, 'file_too_large', `MP4 视频不能超过 ${formatBytes(MAX_VIDEO_UPLOAD_BYTES)}。`)
+  }
+  if (!(await isFolderAvailable(c.env, folderId))) {
+    return jsonError(c, 404, 'folder_unavailable', '目标文件夹不存在或不可访问。')
+  }
+
+  const fileId = newId()
+  const key = `active/default/${fileId}.mp4`
+  const upload = await c.env.PDF_BUCKET.createMultipartUpload(key, {
+    httpMetadata: { contentType: 'video/mp4' },
+    customMetadata: {
+      fileId,
+      uploadedBy: c.get('user').id,
+      kind: 'video',
+    },
+  })
+  return c.json({ fileId, key, uploadId: upload.uploadId, partSize: VIDEO_PART_BYTES, partCount: videoPartCount(size, VIDEO_PART_BYTES) }, 201)
+})
+
+app.put('/api/files/video/multipart/:uploadId/parts/:partNumber', async (c) => {
+  const key = c.req.query('key') ?? ''
+  const uploadId = c.req.param('uploadId')
+  const partNumber = Number.parseInt(c.req.param('partNumber'), 10)
+  if (!isVideoUploadKey(key) || !uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) {
+    return jsonError(c, 400, 'invalid_upload_part', '视频分块参数无效。')
+  }
+
+  const bytes = await c.req.arrayBuffer()
+  if (bytes.byteLength === 0 || bytes.byteLength > VIDEO_PART_BYTES) {
+    return jsonError(c, 413, 'invalid_upload_part_size', `单个视频分块不能超过 ${formatBytes(VIDEO_PART_BYTES)}。`)
+  }
+
+  const upload = c.env.PDF_BUCKET.resumeMultipartUpload(key, uploadId)
+  const part = await upload.uploadPart(partNumber, bytes)
+  return c.json(part)
+})
+
+app.post('/api/files/video/multipart/:uploadId/complete', async (c) => {
+  const uploadId = c.req.param('uploadId')
+  const body = await c.req.json<{
+    key?: string
+    fileId?: string
+    folderId?: string
+    name?: string
+    size?: number
+    parts?: R2UploadedPart[]
+  }>()
+  const key = body.key ?? ''
+  const fileId = body.fileId ?? ''
+  const folderId = body.folderId ?? ''
+  const name = body.name?.trim() ?? ''
+  const size = Number(body.size)
+  const parts = normalizeUploadedParts(body.parts)
+  const expectedPartCount = videoPartCount(size, VIDEO_PART_BYTES)
+  if (!uploadId || !isVideoUploadKey(key, fileId) || !folderId || !name.toLowerCase().endsWith('.mp4') || size <= 0 || size > MAX_VIDEO_UPLOAD_BYTES) {
+    return jsonError(c, 400, 'invalid_video_upload', '视频上传信息无效。')
+  }
+  if (!parts || parts.length !== expectedPartCount || parts.some((part, index) => part.partNumber !== index + 1)) {
+    return jsonError(c, 400, 'invalid_upload_parts', '视频分块清单不完整。')
+  }
+  if (!(await isFolderAvailable(c.env, folderId))) {
+    return jsonError(c, 404, 'folder_unavailable', '目标文件夹不存在或不可访问。')
+  }
+
+  const upload = c.env.PDF_BUCKET.resumeMultipartUpload(key, uploadId)
+  const object = await upload.complete(parts)
+  if (object.size !== size || object.size > MAX_VIDEO_UPLOAD_BYTES) {
+    await c.env.PDF_BUCKET.delete(key)
+    return jsonError(c, 400, 'upload_size_mismatch', '视频上传后的大小校验失败，请重新上传。')
+  }
+
+  await c.env.DB.prepare(
+    `insert into files(id, folder_id, name, r2_key, size, mime_type, sha256, expires_at, trashed_at, deleted_at, uploaded_by, created_at)
+     values (?, ?, ?, ?, ?, 'video/mp4', null, null, null, null, ?, ?)`,
+  )
+    .bind(fileId, folderId, name, key, object.size, c.get('user').id, nowSeconds())
+    .run()
+  await audit(c.env, { userId: c.get('user').id, action: 'file_uploaded', targetType: 'file', targetId: fileId, detail: { size: object.size, kind: 'video' } })
+  return c.json({ id: fileId, name, size: object.size }, 201)
+})
+
+app.delete('/api/files/video/multipart/:uploadId', async (c) => {
+  const key = c.req.query('key') ?? ''
+  const uploadId = c.req.param('uploadId')
+  if (!isVideoUploadKey(key) || !uploadId) {
+    return jsonError(c, 400, 'invalid_video_upload', '视频上传信息无效。')
+  }
+  await c.env.PDF_BUCKET.resumeMultipartUpload(key, uploadId).abort()
+  return c.json({ ok: true })
 })
 
 app.post('/api/files/markdown', requireAdmin, async (c) => {
@@ -1038,6 +1153,18 @@ function isGif(bytes: ArrayBuffer): boolean {
   return header === 'GIF87a' || header === 'GIF89a'
 }
 
+export function isMp4(bytes: ArrayBuffer, mimeType: string): boolean {
+  if (mimeType && mimeType !== 'video/mp4' && mimeType !== 'application/octet-stream') {
+    return false
+  }
+  const view = new DataView(bytes.slice(0, 64))
+  if (view.byteLength < 12) {
+    return false
+  }
+  const boxSize = view.getUint32(0, false)
+  return boxSize >= 12 && boxSize <= view.byteLength && view.getUint32(4, false) === 0x66747970
+}
+
 function isOleCompoundFile(bytes: ArrayBuffer): boolean {
   const view = new Uint8Array(bytes.slice(0, 8))
   return view[0] === 0xd0 && view[1] === 0xcf && view[2] === 0x11 && view[3] === 0xe0 && view[4] === 0xa1 && view[5] === 0xb1 && view[6] === 0x1a && view[7] === 0xe1
@@ -1080,6 +1207,35 @@ function normalizeMarkdownFileName(name: string | undefined): string {
 function encodeUtf8(value: string): ArrayBuffer {
   const bytes = new TextEncoder().encode(value)
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+}
+
+export function getUploadLimitForFile(name: string, env: Pick<Env, 'MAX_UPLOAD_BYTES'>): number {
+  return name.toLowerCase().endsWith('.mp4') ? MAX_VIDEO_UPLOAD_BYTES : getMaxUploadBytes(env)
+}
+
+export function videoPartCount(size: number, partSize = VIDEO_PART_BYTES): number {
+  if (!Number.isFinite(size) || size <= 0 || !Number.isFinite(partSize) || partSize <= 0) {
+    return 0
+  }
+  return Math.ceil(size / partSize)
+}
+
+function normalizeUploadedParts(parts: R2UploadedPart[] | undefined): R2UploadedPart[] | null {
+  if (!Array.isArray(parts)) {
+    return null
+  }
+  const normalized = parts.map((part) => ({ partNumber: Number(part.partNumber), etag: String(part.etag ?? '') }))
+  if (normalized.some((part) => !Number.isInteger(part.partNumber) || part.partNumber < 1 || !part.etag)) {
+    return null
+  }
+  return normalized.sort((left, right) => left.partNumber - right.partNumber)
+}
+
+function isVideoUploadKey(key: string, fileId?: string): boolean {
+  if (!/^active\/default\/[0-9a-f-]+\.mp4$/i.test(key)) {
+    return false
+  }
+  return !fileId || key === `active/default/${fileId}.mp4`
 }
 
 export function getMaxUploadBytes(env: Pick<Env, 'MAX_UPLOAD_BYTES'>): number {

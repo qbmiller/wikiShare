@@ -1442,6 +1442,26 @@ textarea {
   box-shadow: 0 20px 70px rgba(0, 0, 0, 0.28);
 }
 
+.video-reader {
+  align-content: center;
+  justify-items: center;
+  background: #111827;
+}
+
+.video-player {
+  display: block;
+  width: min(100%, 1100px);
+  max-height: calc(100vh - 250px);
+  border-radius: 8px;
+  background: #000000;
+}
+
+.video-reader .reader-note {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 13px;
+}
+
 .office-reader {
   position: relative;
   display: grid;
